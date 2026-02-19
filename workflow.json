@@ -1,0 +1,130 @@
+{
+  "name": "Fakturownia -> Slack (KSeF wydatki) - Szablon",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "/*\nUzupełnij subdomain i apiToken dla swoich firm.\nsubdomain = prefix z URL: https://SUBDOMAIN.fakturownia.pl\n*/\n\nreturn [\n  {\n    companyKey: 'Firma_1',\n    companyName: 'Nazwa Twojej Firmy 1',\n    subdomain: 'twoja-subdomena-1',\n    apiToken: 'TWÓJ_TOKEN_API_1',\n    service: 'fakturownia'\n  },\n  {\n    companyKey: 'Firma_2',\n    companyName: 'Nazwa Twojej Firmy 2',\n    subdomain: 'twoja-subdomena-2',\n    apiToken: 'TWÓJ_TOKEN_API_2',\n    service: 'fakturownia'\n  }\n].map(x => ({ json: x }));"
+      },
+      "id": "d1fd9df0-9429-4772-8467-13854a84db61",
+      "name": "Konfiguracja kont Fakturownia",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [416, 0]
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "e22eee63-6610-4978-841c-4aeef1d545a0",
+      "name": "Iteruj po kontach",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [656, 0]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{$json.subdomain}}.fakturownia.pl/invoices.json",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "api_token", "value": "={{$json.apiToken}}" },
+            { "name": "page", "value": "1" },
+            { "name": "per_page", "value": "100" },
+            { "name": "period", "value": "this_month" },
+            { "name": "fields[invoice]", "value": "id,kind,number,issue_date,sell_date,payment_to,buyer_name,total_price_gross,currency,gov_id,gov_status,price_net,price_gross,view_url" },
+            { "name": "income", "value": "no" }
+          ]
+        },
+        "options": { "timeout": 60000 }
+      },
+      "id": "127f902d-c3c9-4999-b657-849cfa151bfb",
+      "name": "Fakturownia: lista dokumentów (this_month)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [896, 16]
+    },
+    {
+      "parameters": {
+        "jsCode": "const acc = $node[\"Iteruj po kontach\"].json;\nconst all = $input.all();\nif (all.length > 1) {\n  return all.map(item => ({\n    json: { ...item.json, companyKey: acc.companyKey, companyName: acc.companyName, subdomain: acc.subdomain }\n  }));\n}\nconst one = all[0]?.json;\nconst invoices = Array.isArray(one) ? one : (one?.invoices ?? []);\nreturn invoices.map(inv => ({\n  json: { ...inv, companyKey: acc.companyKey, companyName: acc.companyName, subdomain: acc.subdomain }\n}));"
+      },
+      "id": "a174cd7e-f137-4759-b527-10ccac4e4e98",
+      "name": "Normalizuj listę",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 16]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [{ "value1": "={{$json.gov_id}}", "operation": "notEmpty" }]
+        }
+      },
+      "id": "0e39c497-3372-4243-81b3-457cdadf6118",
+      "name": "IF: ma gov_id (KSeF)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1328, 16]
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * Deduplikacja w oparciu o workflow staticData.\n */\nconst KEEP_DAYS = 90;\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.seen) staticData.seen = {};\nconst now = new Date();\nconst cutoff = new Date(now.getTime() - KEEP_DAYS * 24 * 60 * 60 * 1000);\nfor (const [k, iso] of Object.entries(staticData.seen)) {\n  const d = new Date(iso);\n  if (isNaN(d.getTime()) || d < cutoff) delete staticData.seen[k];\n}\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json;\n  if (!j.gov_id) continue;\n  const key = `${j.subdomain || 'unknown'}::${j.gov_id}`;\n  if (!staticData.seen[key]) {\n    staticData.seen[key] = now.toISOString();\n    out.push(item);\n  }\n}\nreturn out;"
+      },
+      "id": "81f703e1-cf2f-4970-854e-93e196ec7f9d",
+      "name": "Deduplikacja",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1552, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"channel\": \"WPISZ_ID_KANALU_SLACK\",\n  \"text\": \"Nowa faktura kosztowa: {{$json.number}} — {{$json.price_gross}} {{$json.currency}}\",\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": { \"type\": \"plain_text\", \"text\": \"Nowa faktura kosztowa\", \"emoji\": true }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Kontrahent*\\n{{$json.contractor_name || $json.buyer_name || $json.seller_name || '—'}}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Numer faktury*\\n{{$json.number || $json.invoice_number || $json.full_number || '—'}}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Kwota netto*\\n{{$json.price_net}} {{$json.currency || 'PLN'}}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Kwota brutto*\\n{{$json.price_gross}} {{$json.currency || 'PLN'}}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Data wystawienia*\\n{{$json.issue_date || $json.date || '—'}}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Data płatności*\\n{{$json.payment_to || $json.due_date || '—'}}\" }\n      ]\n    },\n    { \"type\": \"divider\" },\n    {\n      \"type\": \"actions\",\n      \"elements\": [\n        { \"type\": \"button\", \"text\": { \"type\": \"plain_text\", \"text\": \"Fakturownia\", \"emoji\": true }, \"url\": \"{{$json.view_url}}\" },\n        { \"type\": \"button\", \"text\": { \"type\": \"plain_text\", \"text\": \"Pobierz PDF\", \"emoji\": true }, \"url\": \"{{$json.view_url}}.pdf\" }\n      ]\n    }\n  ]\n}\n"
+      },
+      "id": "f76fccd3-4311-4567-8b71-874f33717e6f",
+      "name": "Powiadomienie Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [1744, 0]
+    },
+    {
+      "parameters": {},
+      "id": "dd8c7f7d-8366-43ee-8df0-dd4d057c5356",
+      "name": "Następne konto",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1936, 0]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 2 }]
+        }
+      },
+      "id": "b3f8908e-f931-43a1-a5aa-bab4479c0c61",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [224, 0]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": { "main": [[{ "node": "Konfiguracja kont Fakturownia", "type": "main", "index": 0 }]] },
+    "Konfiguracja kont Fakturownia": { "main": [[{ "node": "Iteruj po kontach", "type": "main", "index": 0 }]] },
+    "Iteruj po kontach": { "main": [[], [{ "node": "Fakturownia: lista dokumentów (this_month)", "type": "main", "index": 0 }]] },
+    "Fakturownia: lista dokumentów (this_month)": { "main": [[{ "node": "Normalizuj listę", "type": "main", "index": 0 }]] },
+    "Normalizuj listę": { "main": [[{ "node": "IF: ma gov_id (KSeF)", "type": "main", "index": 0 }]] },
+    "IF: ma gov_id (KSeF)": { "main": [[{ "node": "Deduplikacja", "type": "main", "index": 0 }]] },
+    "Deduplikacja": { "main": [[{ "node": "Powiadomienie Slack", "type": "main", "index": 0 }]] },
+    "Powiadomienie Slack": { "main": [[{ "node": "Następne konto", "type": "main", "index": 0 }]] },
+    "Następne konto": { "main": [[{ "node": "Iteruj po kontach", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" }
+}
