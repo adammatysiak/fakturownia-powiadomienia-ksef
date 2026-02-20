@@ -10,7 +10,7 @@ Obecnie (luty 2026) ani aplikacja KSeF, ani serwis Fakturownia nie umożliwiają
 
 * **Obsługa wielu firm:** Pobieranie danych z wielu subdomen Fakturowni jednocześnie.
 * **Filtrowanie KSeF:** Workflow procesuje tylko dokumenty posiadające numer `gov_id`, czyli te, które zostały przeprocesowane przez KSeF.
-* **Deduplikacja:** System zapamiętuje wysłane faktury na 90 dni, aby uniknąć powiadomień o tym samym dokumencie przy kolejnych uruchomieniach.
+* **Deduplikacja:** System zapamiętuje wysłane faktury w n8n Data Table, aby uniknąć powiadomień o tym samym dokumencie przy kolejnych uruchomieniach.
 * **Interaktywne powiadomienia:** Linki do podglądu faktury i bezpośredniego pobrania PDF bezpośrednio w wiadomości Slack.
 
 ---
@@ -50,12 +50,27 @@ services:
 
 ## 🔧 Instrukcja konfiguracji Workflow
 
-### 1. Import Workflow
+### 1. Utwórz tabelę deduplikacji (Data Table)
+
+Przed importem workflow utwórz tabelę w n8n:
+
+* W lewym menu kliknij **Tables** (lub **Data**).
+* Kliknij **Create table** i nazwij ją `Invoices history`.
+* Dodaj dwie kolumny:
+  * `key` — typ **String**
+  * `seen` — typ **DateTime**
+* Zapisz tabelę i skopiuj jej **ID** z adresu URL (np. `AeDc8P490L4g4sfq`).
+
+### 2. Import Workflow
 
 * Skopiuj treść pliku `.json` z folderu projektu.
 * W n8n kliknij **"Import from JSON"** i wklej zawartość.
 
-### 2. Konfiguracja kont (Węzeł: "Konfiguracja kont Fakturownia")
+### 3. Podpięcie tabeli (Węzły: "IF: nowa faktura" i "Zapisz w bazie")
+
+Po imporcie otwórz każdy z tych dwóch węzłów i w polu **Data Table** wybierz z listy swoją tabelę `Invoices history` (lub wpisz jej ID ręcznie zastępując wartość `WPISZ_ID_TABELI`).
+
+### 4. Konfiguracja kont (Węzeł: "Konfiguracja kont Fakturownia")
 
 Otwórz pierwszy węzeł typu Code i uzupełnij dane swoich firm w tablicy:
 
@@ -63,15 +78,15 @@ Otwórz pierwszy węzeł typu Code i uzupełnij dane swoich firm w tablicy:
 * `apiToken`: Twój klucz API z Fakturowni (Ustawienia -> API -> API tokeny).
 * `companyName`: Nazwa wyświetlana w powiadomieniach.
 
-### 3. Konfiguracja Slack (API)
+### 5. Konfiguracja Slack (API)
 
 1. Utwórz aplikację na [api.slack.com](https://api.slack.com/apps).
 2. Dodaj `Bot Token Scopes`: `chat:write`.
 3. Zainstaluj aplikację w Workspace i skopiuj `Bot User OAuth Token` do kroku `Powiadomienie Slack`, ustawienie `Bearer Auth` -> `Bearer Token`.
-4. Pobierz **Channel ID**: Prawy klik na kanał -> View details -> Na samym dole (np. C06ABC123) i podaj w polu JSON kroku `Powiadomienie Slack`.
+4. Pobierz **Channel ID**: Prawy klik na kanał -> View details -> Na samym dole (np. C06ABC123) i podaj w polu JSON kroku `Powiadomienie Slack` zastępując wartość `WPISZ_ID_KANALU_SLACK`.
 5. Zaproś bota na kanał wpisując `/invite @NazwaAplikacji`.
 
-### 4. Publikacja
+### 6. Publikacja
 
 * Przetestuj, czy cały workflow działa ręcznie.
 * Jeśli tak, to opublikuj (Active) i ciesz się gotową automatyzacją.
@@ -83,16 +98,18 @@ Otwórz pierwszy węzeł typu Code i uzupełnij dane swoich firm w tablicy:
 1. **Schedule Trigger:** Uruchamia proces co 2 godziny (można zmienić w ustawieniach kroku).
 2. **Normalizuj listę:** Przekształca surowe dane z API Fakturowni na format czytelny dla n8n.
 3. **IF (KSeF):** Sprawdza obecność pola `gov_id`.
-4. **Deduplikacja:** Sprawdza unikalny klucz `subdomena::gov_id` w pamięci workflow.
-5. **Slack Notify:** Wysyła sformatowaną wiadomość z przyciskami.
+4. **IF: nowa faktura:** Sprawdza unikalny klucz `subdomena::gov_id` w tabeli — przepuszcza tylko faktury, których jeszcze nie ma w bazie.
+5. **Zapisz w bazie:** Dodaje nową fakturę do tabeli deduplikacji.
+6. **Slack Notify:** Wysyła sformatowaną wiadomość z przyciskami.
 
 ---
 
 ## ⚠️ Uwagi
 
-* **Okres przechowywania:** Domyślnie kod usuwa wpisy starsze niż 90 dni, aby baza danych nie rosła w nieskończoność.
+* **Trwałość danych:** Deduplikacja opiera się na **n8n Data Table**, dzięki czemu dane są zachowane między restartami n8n — w odróżnieniu od `staticData`, które mogło być tracone.
+* **Czyszczenie tabeli:** Tabela `Invoices history` rośnie z każdą nową fakturą. Możesz co jakiś czas ręcznie usunąć stare rekordy (starsze niż 90 dni) bezpośrednio z poziomu n8n Tables.
 * **Bezpieczeństwo:** Nigdy nie udostępniaj publicznie wyeksportowanego pliku JSON z wpisanymi `apiTokenami`.
-* **Deduplikacja:** Działa trwale **tylko wtedy, gdy Workflow jest przełączony na "Active"** (jest opublikowany). Podczas testów ręcznych dane są resetowane po każdym uruchomieniu.
+* **Testy:** Podczas ręcznych testów workflow faktury będą dodawane do tabeli — jeśli chcesz przetestować ponownie tę samą fakturę, usuń jej wpis z tabeli `Invoices history`.
 
 ## Pomoc
 
